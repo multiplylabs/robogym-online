@@ -1198,8 +1198,10 @@ def install_stream_pointer(dist: Path, source: Path) -> None:
     """
     if not source.is_file():
         return
-    shutil.copy2(source, dist / source.name)
-    print(f"  stream pointer -> {dist / source.name}: {source.read_text().strip()}")
+    for page in dist.rglob("index.html"):
+        target = page.parent / source.name
+        shutil.copy2(source, target)
+        print(f"  stream pointer -> {target}: {source.read_text().strip()}")
 
 
 def install_brace_ui(dist: Path, contract: dict | None = None, mjcf: Path = DEFAULT_MJCF) -> None:

@@ -167,8 +167,13 @@ any disagreement with the scene it would share — control rate, joint and body 
 
 ## Driving it with a keyboard
 
-The published page plays a recorded clip. Point it at a running generator and the same page becomes
-steerable instead:
+The published page reads `stream.json` beside the page to connect to the live generator. It waits
+for a complete generated reference before starting the simulation; an unavailable generator shows
+an explicit retry status. Reconnects re-read the pointer so a replacement tunnel can be discovered
+without reopening the tab. A build without a stream pointer or URL plays the bundled recorded clip
+and labels the live controls as unavailable.
+
+To use a local generator:
 
 ```sh
 # on a machine with the model (no GPU needed -- see below)
@@ -177,6 +182,12 @@ python -m robogym_online.wasd_server --generator onnx
 
 then open the page with `?stream=ws://localhost:8765` (or a `wss://` host, which is what an
 HTTPS-served page requires -- a secure page may not open an insecure socket).
+
+The public generator and tunnel must both be running. A `trycloudflare.com` quick tunnel has a
+temporary hostname: after replacing it, verify its WebSocket returns a `hello` and binary frames,
+update `stream.json`, and deploy the updated pointer. Restarting the tunnel alone leaves the
+published page pointing at the expired address. On the serving host, inspect
+`systemctl --user status brace-motion brace-tunnel` and `journalctl --user -u brace-tunnel`.
 
 | key | |
 |---|---|

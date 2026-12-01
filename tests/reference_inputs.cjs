@@ -38,8 +38,18 @@ for(let i=0;i<8;i++)assert.deepEqual(Array.from(held.slice(i*2,i*2+2)),[31,131])
 // A stalled stream must stop physics before those held samples can drive a walking policy.
 let requested=-1;
 tracking.liveSource={ensure:index=>{requested=index}};
-tracking.liveAdopted=true;
 tracking.syncLiveFrames=()=>{};
+tracking.liveAdopted=false;
+tracking.liveSource.length=0;
+assert.equal(tracking.prepareStep(),false,'a live connection must not play the bundled recording while connecting');
+tracking.liveSource.length=20;
+assert.equal(tracking.prepareStep(),false,'initial frames must cover the complete policy horizon');
+let adopted=false;
+tracking.adoptLiveFrames=()=>{adopted=true;tracking.liveAdopted=true};
+tracking.liveSource.length=21;
+tracking.prepareStep();
+assert.equal(adopted,true,'initial live frames must be adopted even while physics is paused');
+tracking.liveAdopted=true;
 tracking.frameAccumulator=.25;
 assert.equal(tracking.prepareStep(),false);
 assert.equal(requested,50);

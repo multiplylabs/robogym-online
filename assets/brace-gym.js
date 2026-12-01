@@ -3,6 +3,7 @@
   'use strict';
   let selected = 'none', capable = false, statusText = 'Connecting to the gym…', phase = 'empty';
   let widget, activeSocket;
+  let connection = {state:'connecting', message:'Connecting to live motion…'};
   window.BraceExert = {enabled:false};
   const catalog = {
     dumbbells: {label:'Dumbbells', weight:'1 kg each', detail:'One in each hand · 2 kg total', icon:'<path d="M9 18h30M13 12v12M19 9v18M29 9v18M35 12v12"/>'},
@@ -17,13 +18,13 @@
     });
     widget.querySelector('.brace-gym-remove').disabled = selected === 'none';
     const panel=widget.closest('.brace-controls');
-    panel.querySelectorAll('.brace-interaction-tabs button').forEach(b=>{b.disabled=!window.BraceGym.ready;b.querySelector('span').textContent=window.BraceGym.ready ? (b.dataset.interaction==='weights' ? 'Carry weights' : 'Push with the hands') : capable ? 'Preparing robot…' : 'Connecting…';});
+    panel.querySelectorAll('.brace-interaction-tabs button').forEach(b=>{b.disabled=!window.BraceGym.ready;b.querySelector('span').textContent=window.BraceGym.ready ? (b.dataset.interaction==='weights' ? 'Carry weights' : 'Push with the hands') : connection.state==='unavailable' ? 'Reconnecting…' : connection.state==='recorded' ? 'Recorded motion' : capable ? 'Preparing robot…' : 'Connecting…';});
     const status = widget.querySelector('[role=status]'); status.textContent = statusText; status.dataset.phase = phase;
     widget.querySelector('.brace-gym-total').textContent = selected === 'none' ? 'No payload' : catalog[selected].detail;
   }
   window.BraceGym = {
     get selected() { return selected; },
-    get ready() { return Boolean(capable && this.physics && this.lastContext && this.force?.().time > .2); },
+    get ready() { return Boolean(connection.state==='ready' && capable && this.physics && this.lastContext && this.force?.().time > .2); },
     remove() { this.lastError = undefined; selected = 'none'; statusText = 'Empty hands. Choose a weight to begin.'; phase = 'empty'; repaint(); },
     status(text, state) { this.lastError = state === 'error' ? text : undefined; statusText = text; phase = state; repaint(); },
     async select(name) {
@@ -34,6 +35,13 @@
       selected = name; this.status('Preparing grip… release the movement keys.', 'preparing');
     }
   };
+  window.addEventListener('brace:connection', ({detail}) => {
+    const previous = connection.state;
+    connection = detail;
+    if (detail.state !== 'ready') window.BraceGym.status(detail.message, detail.state);
+    else if (previous !== 'ready') window.BraceGym.status(selected === 'none' ? detail.message : `Connected · ${catalog[selected].label} equipped.`, selected === 'none' ? 'empty' : 'carrying');
+    repaint();
+  });
   // Use the existing generator connection; context gains one backward-compatible field.
   const NativeWebSocket = window.WebSocket;
   window.WebSocket = class extends NativeWebSocket {

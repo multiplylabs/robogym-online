@@ -352,9 +352,13 @@ export class TrackingCommand implements CommandTerm {
    * velocities and future samples would describe a moving stride that has stopped.
    */
   prepareStep(): boolean {
-    if (!this.liveSource || !this.liveAdopted) return true;
-    this.syncLiveFrames();
+    if (!this.liveSource) return true;
     const horizon = Math.max(0, ...this.timeSteps);
+    if (!this.liveAdopted) {
+      if (this.liveSource.length <= horizon) return false;
+      this.adoptLiveFrames();
+    }
+    this.syncLiveFrames();
     this.liveSource.ensure(this.refIdx + horizon);
     const future = this.refLen - 1 - this.refIdx;
     const ready = future >= horizon;
@@ -698,9 +702,8 @@ export class TrackingCommand implements CommandTerm {
     this.sampleHz = config.fps;
     const stream = await resolveStreamConfig(config.metadata?.stream);
     if (stream) {
-      // Connect now and keep playing the bundled clip meanwhile: the generator needs a moment to
-      // produce its opening frames, and a clip that already tracks is a better thing to show than
-      // a robot with no reference at all. `adoptLiveFrames` switches over once frames exist.
+      // Use the bundled pose to initialize the scene, but wait for a complete live horizon before
+      // advancing physics. Otherwise an offline generator silently plays an unrelated recording.
       this.liveSource = new LiveMotionSource(stream);
       this.liveSource.connect();
     }

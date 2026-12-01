@@ -64,6 +64,14 @@ type Hello = {
 // The floor is the policy's own look-ahead window plus a round trip.
 const DEFAULT_LEAD = 40;
 const DEFAULT_BLOCK = 25;
+const CONNECTION_TIMEOUT = 10000;
+
+function connectionStatus(state: string, message: string): void {
+  if (typeof window === 'undefined') return;
+  const detail = {state, message};
+  (window as Window & {BraceConnection?: typeof detail}).BraceConnection = detail;
+  window.dispatchEvent(new CustomEvent('brace:connection', {detail}));
+}
 
 /**
  * What each key contributes to the directional request, as (forward, lateral, turn deg/s) in the
@@ -88,9 +96,8 @@ const KEY_COMMANDS: Record<string, [number, number, number]> = {
  * move costs a rebuild and a redeploy of an eighty-megabyte page. As a file next to the page it is
  * a hundred bytes, and the link never changes.
  *
- * Absent or unreachable, the page stays exactly what it is without a generator: a self-contained
- * demo of a recorded clip. That is the honest default for a public link, since the machine at the
- * far end will not always be up.
+ * A build without a generator can still play its recorded clip. A configured live session waits
+ * for generated frames instead, so a failed connection cannot masquerade as working controls.
  */
 export async function resolveStreamConfig(
   declared?: Partial<LiveMotionStreamConfig>,
@@ -103,7 +110,9 @@ export async function resolveStreamConfig(
   if (typeof document !== 'undefined') {
     try {
       // `no-store`: the whole point is that this can change between visits.
-      const response = await fetch(new URL('stream.json', document.baseURI), { cache: 'no-store' });
+      const response = await fetch(new URL('stream.json', document.baseURI), {
+        cache: 'no-store', signal: AbortSignal.timeout(CONNECTION_TIMEOUT),
+      });
       if (response.ok) {
         const published = (await response.json()) as Partial<LiveMotionStreamConfig>;
         if (published?.url) {
@@ -118,7 +127,9 @@ export async function resolveStreamConfig(
   // which styles it admits, how deep to buffer -- and is not itself a stream to connect to. That
   // separation is what lets the published page carry its settings in the bundle while the address
   // stays in a file beside it, rewritable without a rebuild.
-  return declared?.url ? (declared as LiveMotionStreamConfig) : null;
+  if (declared?.url) return declared as LiveMotionStreamConfig;
+  connectionStatus('recorded', 'Recorded motion · live controls are unavailable.');
+  return null;
 }
 
 function emptyFrames(): LiveFrameArrays {
@@ -194,10 +205,12 @@ export class LiveMotionSource {
 
   private disposed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private responseTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = 1000;
+  private readonly session = crypto.randomUUID();
   constructor(private readonly config: LiveMotionStreamConfig) {
     const url = new URL(config.url, window.location.href);
-    url.searchParams.set('session', crypto.randomUUID());
+    url.searchParams.set('session', this.session);
     config.url = url.toString();
     this.lead = config.lead ?? DEFAULT_LEAD;
     this.block = config.block ?? DEFAULT_BLOCK;
@@ -215,22 +228,29 @@ export class LiveMotionSource {
   }
 
   get connected(): boolean {
-    return this.socket?.readyState === WebSocket.OPEN;
+    return this.hello !== null && this.socket?.readyState === WebSocket.OPEN;
   }
 
   connect(): void {
     if (this.disposed) return;
+    this.hello = null;
+    if (this.retryDelay === 1000 && this.length === 0) {
+      connectionStatus('connecting', 'Connecting to live motion…');
+    }
     const socket = new WebSocket(this.config.url);
     socket.binaryType = 'arraybuffer';
     this.socket = socket;
+    this.waitForResponse();
 
     socket.onmessage = (event: MessageEvent): void => {
       if (typeof event.data === 'string') {
         const message = JSON.parse(event.data) as Hello;
         if (message.type === 'hello') {
+          this.clearResponseTimer();
           this.retryDelay = 1000;
           this.requestedTo = this.length;
           this.hello = message;
+          connectionStatus('buffering', 'Preparing live motion…');
           const offered = message.styles ?? [];
           const allowed = this.config.styles;
           // The generator's order is kept: the allow-list says which, not in what order.
@@ -255,14 +275,42 @@ export class LiveMotionSource {
     };
     socket.onclose = (): void => {
       if (this.disposed || this.socket !== socket) return;
+      this.clearResponseTimer();
+      connectionStatus('unavailable', 'Live motion unavailable. Retrying automatically…');
       console.warn('[liveMotion] reconnecting reference stream');
-      this.reconnectTimer = setTimeout(() => this.connect(), this.retryDelay);
+      this.reconnectTimer = setTimeout(async () => {
+        // A replacement tunnel can move while this tab is open. Re-read the published pointer,
+        // keeping the session token so an ordinary reconnect resumes the same generator state.
+        const config = await resolveStreamConfig(this.config);
+        if (this.disposed) return;
+        if (config) {
+          const url = new URL(config.url, window.location.href);
+          url.searchParams.set('session', this.session);
+          this.config.url = url.toString();
+        }
+        this.connect();
+      }, this.retryDelay);
       this.retryDelay = Math.min(10000, this.retryDelay * 2);
     };
 
     if (this.config.keys !== false && !this.detachKeys) {
       this.attachKeyboard();
     }
+  }
+
+  private clearResponseTimer(): void {
+    if (this.responseTimer !== null) clearTimeout(this.responseTimer);
+    this.responseTimer = null;
+  }
+
+  private waitForResponse(): void {
+    if (this.responseTimer !== null) return;
+    this.responseTimer = setTimeout(() => {
+      this.responseTimer = null;
+      if (this.disposed) return;
+      connectionStatus('unavailable', 'Live motion timed out. Retrying automatically…');
+      this.socket?.close();
+    }, CONNECTION_TIMEOUT);
   }
 
   private append(buffer: ArrayBuffer): void {
@@ -285,6 +333,9 @@ export class LiveMotionSource {
         this.frames[key].push(frame);
       }
     }
+    this.clearResponseTimer();
+    connectionStatus('ready', 'Live motion connected. Choose a weight or hold a direction to move.');
+    if (this.requestedTo > this.length) this.waitForResponse();
     void count;
   }
 
@@ -296,6 +347,7 @@ export class LiveMotionSource {
       JSON.stringify({ type: 'request', from: this.requestedTo, count: this.block }),
     );
     this.requestedTo += this.block;
+    this.waitForResponse();
   }
 
   /** Keep the buffer filled past ``index``; cheap and idempotent, safe to call every step. */
@@ -694,6 +746,7 @@ export class LiveMotionSource {
 
   dispose(): void {
     this.disposed = true;
+    this.clearResponseTimer();
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.stylePanel?.remove();
     this.stylePanel = null;
