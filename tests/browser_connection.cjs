@@ -33,7 +33,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   const before=await page.evaluate(()=>window.BraceGym.force());
   await page.keyboard.down('w');
   await page.waitForFunction(()=>window.__BraceConnectionCommands.some(m=>m.type==='command'&&m.forward>0));
-  await page.waitForFunction(t=>window.BraceGym.force().time>t+1,before.time,{timeout:30000});
+  // The policy reads future poses: let the already-buffered idle frames pass before expecting
+  // the new walking command to move the robot.
+  await page.waitForFunction(start=>{
+   const now=window.BraceGym.force();
+   return now.time>start.time+1&&Math.hypot(now.root[0]-start.root[0],now.root[1]-start.root[1])>.1;
+  },before,{timeout:45000});
   await page.keyboard.up('w');
   const after=await page.evaluate(()=>window.BraceGym.force());
   assert(Math.hypot(after.root[0]-before.root[0],after.root[1]-before.root[1])>.05,'live walking must move the simulated robot');
